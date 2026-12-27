@@ -61,15 +61,5 @@ flowchart LR
 | Check counts, health, cost | `10_monitoring.sql` |
 | Finish a demo | `11_suspend_all.sql` |
 
-## Branching
 
-Feature branches merge into `dev`. `dev` merges into `main` after testing.
 
-## Known limitations
-
-- Only the first element of the `items` array is loaded.
-- If the newest record for a customer or warehouse has a blank name or location,
-  the dimension shows `UNKNOWN` until a complete record arrives.
-- Data tables, pipes and integrations use `IF NOT EXISTS`. Editing their
-  definition and re-running a script will not change an existing object.
-- The dashboard region list is fixed (North America, Europe, Asia Pacific).
