@@ -1,130 +1,131 @@
+/* ============================================================================
+   FILE  : 04_silver_stage2.sql
+   USAGE : Silver stage 2 (DEV) - build the star schema.
+   RUN AS: SYSADMIN
+   NEEDS : 03_silver_stage1.sql
+   FLOW  : stg_orders -> stg_orders_stream -> 5 dimensions + fact_orders
+   ============================================================================ */
+
 USE ROLE SYSADMIN;
 USE DATABASE flowbridge_dev_db;
 USE SCHEMA silver_sch;
 USE WAREHOUSE flowbridge_pipeline_wh;
 
-CREATE SEQUENCE IF NOT EXISTS silver_sch.dim_customer_sk_seq
-START = 1
-INCREMENT = 1;
 
-CREATE SEQUENCE IF NOT EXISTS silver_sch.dim_product_sk_seq
-START = 1
-INCREMENT = 1;
+---------------------------------- Sequences ----------------------------------
+-- Usage : surrogate keys for dimensions and fact
 
-CREATE SEQUENCE IF NOT EXISTS silver_sch.dim_supplier_sk_seq
-START = 1
-INCREMENT = 1;
+CREATE SEQUENCE IF NOT EXISTS silver_sch.dim_customer_sk_seq START = 1 INCREMENT = 1;
+CREATE SEQUENCE IF NOT EXISTS silver_sch.dim_product_sk_seq START = 1 INCREMENT = 1;
+CREATE SEQUENCE IF NOT EXISTS silver_sch.dim_supplier_sk_seq START = 1 INCREMENT = 1;
+CREATE SEQUENCE IF NOT EXISTS silver_sch.dim_warehouse_sk_seq START = 1 INCREMENT = 1;
+CREATE SEQUENCE IF NOT EXISTS silver_sch.dim_shipment_sk_seq START = 1 INCREMENT = 1;
+CREATE SEQUENCE IF NOT EXISTS silver_sch.fact_orders_sk_seq START = 1 INCREMENT = 1;
 
-CREATE SEQUENCE IF NOT EXISTS silver_sch.dim_warehouse_sk_seq
-START = 1
-INCREMENT = 1;
+------------------------------- Dimension Tables ------------------------------
+-- Usage : descriptive attributes (SCD Type 1)
 
-CREATE SEQUENCE IF NOT EXISTS silver_sch.dim_shipment_sk_seq
-START = 1
-INCREMENT = 1;
+CREATE TABLE IF NOT EXISTS silver_sch.dim_customer (
+    customer_sk       NUMBER DEFAULT silver_sch.dim_customer_sk_seq.NEXTVAL,
+    customer_id       STRING NOT NULL,
+    customer_name     STRING NOT NULL,
+    customer_region   STRING NOT NULL,
+    customer_segment  STRING NOT NULL,
+    is_active         BOOLEAN DEFAULT TRUE,
+    created_at        TIMESTAMP_NTZ DEFAULT CURRENT_TIMESTAMP(),
+    updated_at        TIMESTAMP_NTZ DEFAULT CURRENT_TIMESTAMP()
+)
+COMMENT = 'Customer dimension for star schema';
 
-CREATE SEQUENCE IF NOT EXISTS silver_sch.fact_orders_sk_seq
-START = 1
-INCREMENT = 1;
+CREATE TABLE IF NOT EXISTS silver_sch.dim_product (
+    product_sk    NUMBER DEFAULT silver_sch.dim_product_sk_seq.NEXTVAL,
+    product_id    STRING NOT NULL,
+    product_name  STRING NOT NULL,
+    category      STRING NOT NULL,
+    unit_price    FLOAT NOT NULL,
+    is_active     BOOLEAN DEFAULT TRUE,
+    created_at    TIMESTAMP_NTZ DEFAULT CURRENT_TIMESTAMP(),
+    updated_at    TIMESTAMP_NTZ DEFAULT CURRENT_TIMESTAMP()
+)
+COMMENT = 'Product dimension for star schema';
 
+CREATE TABLE IF NOT EXISTS silver_sch.dim_supplier (
+    supplier_sk        NUMBER DEFAULT silver_sch.dim_supplier_sk_seq.NEXTVAL,
+    supplier_id        STRING NOT NULL,
+    supplier_name      STRING NOT NULL,
+    supplier_country   STRING NOT NULL,
+    lead_time_days     NUMBER NOT NULL,
+    performance_score  FLOAT NOT NULL,
+    is_active          BOOLEAN DEFAULT TRUE,
+    created_at         TIMESTAMP_NTZ DEFAULT CURRENT_TIMESTAMP(),
+    updated_at         TIMESTAMP_NTZ DEFAULT CURRENT_TIMESTAMP()
+)
+COMMENT = 'Supplier dimension for star schema';
 
-CREATE OR REPLACE TABLE silver_sch.dim_customer (
-customer_sk number default dim_customer_sk_seq.nextval,
-customer_id string not null,
-customer_name string not null,
-customer_region string not null,
-customer_segment string not null,
-is_active boolean default true,
-created_at timestamp_ntz default current_timestamp(),
-updated_at timestamp_ntz default 
-current_timestamp() 
-) COMMENT = 'Customer dimension for star schema';
+CREATE TABLE IF NOT EXISTS silver_sch.dim_warehouse (
+    warehouse_sk        NUMBER DEFAULT silver_sch.dim_warehouse_sk_seq.NEXTVAL,
+    warehouse_id        STRING NOT NULL,
+    warehouse_location  STRING NOT NULL,
+    is_active           BOOLEAN DEFAULT TRUE,
+    created_at          TIMESTAMP_NTZ DEFAULT CURRENT_TIMESTAMP(),
+    updated_at          TIMESTAMP_NTZ DEFAULT CURRENT_TIMESTAMP()
+)
+COMMENT = 'Warehouse dimension for star schema';
 
+CREATE TABLE IF NOT EXISTS silver_sch.dim_shipment (
+    shipment_sk         NUMBER DEFAULT silver_sch.dim_shipment_sk_seq.NEXTVAL,
+    shipment_id         STRING NOT NULL,
+    carrier             STRING NOT NULL,
+    ship_date           TIMESTAMP_NTZ,
+    estimated_delivery  DATE,
+    is_active           BOOLEAN DEFAULT TRUE,
+    created_at          TIMESTAMP_NTZ DEFAULT CURRENT_TIMESTAMP(),
+    updated_at          TIMESTAMP_NTZ DEFAULT CURRENT_TIMESTAMP()
+)
+COMMENT = 'Shipment dimension for star schema';
 
-CREATE OR REPLACE TABLE silver_sch.dim_product (
-product_sk number default dim_product_sk_seq.nextval,
-product_id string not null, 
-product_name string not null,
-category string not null,
-unit_price float not null,
-is_active boolean default true,
-created_at timestamp_ntz default current_timestamp(),
-updated_at timestamp_ntz default 
-current_timestamp() 
-) COMMENT = 'Product dimension for star schema';
+---------------------------------- Fact Table ---------------------------------
+-- Usage : one row per order, 5 dimension keys + measures
 
-CREATE OR REPLACE TABLE silver_sch.dim_supplier(
-supplier_sk number default dim_supplier_sk_seq.nextval,
-supplier_id string not null, 
-supplier_name string not null,
-supplier_country string not null,
-lead_time_days number not null,
-performance_score float not null,
-is_active boolean default true,
-created_at timestamp_ntz default current_timestamp(),
-updated_at timestamp_ntz default 
-current_timestamp() 
-)COMMENT = 'Supplier dimension for star schema';
+CREATE TABLE IF NOT EXISTS silver_sch.fact_orders (
+    order_sk         NUMBER DEFAULT silver_sch.fact_orders_sk_seq.NEXTVAL,
+    order_id         STRING NOT NULL,
+    customer_sk      NUMBER NOT NULL,
+    product_sk       NUMBER NOT NULL,
+    supplier_sk      NUMBER NOT NULL,
+    warehouse_sk     NUMBER NOT NULL,
+    shipment_sk      NUMBER NOT NULL,
+    order_date       TIMESTAMP_NTZ NOT NULL,
+    order_status     STRING NOT NULL,
+    payment_status   STRING NOT NULL,
+    quantity         NUMBER NOT NULL,
+    unit_price       FLOAT NOT NULL,
+    total_amount     FLOAT NOT NULL,
+    delay_days       NUMBER NOT NULL,
+    inventory_level  NUMBER NOT NULL,
+    created_at       TIMESTAMP_NTZ DEFAULT CURRENT_TIMESTAMP(),
+    updated_at       TIMESTAMP_NTZ DEFAULT CURRENT_TIMESTAMP(),
+    ingested_at      TIMESTAMP_NTZ
+)
+COMMENT = 'Fact table - one row per order. 5 dim FKs and measures';
 
+------------------------------------ Stream -----------------------------------
+-- Usage : tracks new and changed rows in stg_orders
 
-CREATE OR REPLACE TABLE dim_warehouse(
-warehouse_sk number default dim_warehouse_sk_seq.nextval,
-warehouse_id string not null,
-warehouse_location string not null,
-is_active boolean default true,
-created_at timestamp_ntz default current_timestamp(),
-updated_at timestamp_ntz default 
-current_timestamp() 
-)COMMENT = 'Warehouse dimension for star schema';
+CREATE STREAM IF NOT EXISTS silver_sch.stg_orders_stream
+    ON TABLE silver_sch.stg_orders
+    SHOW_INITIAL_ROWS = TRUE
+    COMMENT           = 'Stream on stg_orders';
 
-CREATE OR REPLACE TABLE dim_shipment (
-shipment_sk number default dim_shipment_sk_seq.nextval,
-shipment_id string not null,
-carrier string not null,
-ship_date timestamp_ntz,
-estimated_delivery date,
-is_active boolean default true,
-created_at timestamp_ntz default current_timestamp(),
-updated_at timestamp_ntz default 
-current_timestamp() 
-)COMMENT = 'Shipment dimension for star schema';
-
-CREATE OR REPLACE TABLE silver_sch.fact_orders(
-order_sk number default fact_orders_sk_seq.nextval,
-order_id string not null,
-customer_sk number not null,
-product_sk number not null,
-supplier_sk number not null,
-warehouse_sk number not null,
-shipment_sk number not null,
-
-order_date timestamp_ntz not null,
-order_status string not null,
-payment_status string not null,
-
-quantity number not null,
-unit_price float not null,
-total_amount float not null,
-delay_days number not null,
-inventory_level number not null,
-
-created_at TIMESTAMP_NTZ DEFAULT CURRENT_TIMESTAMP(),
-updated_at TIMESTAMP_NTZ DEFAULT CURRENT_TIMESTAMP(),
-ingested_at timestamp_ntz
-)COMMENT = 'Fact table - one row per order. 5 dim FKs & Measure';
-
-CREATE OR REPLACE STREAM silver_sch.stg_orders_stream
-ON TABLE silver_sch.stg_orders
-show_initial_rows = true
-COMMENT = 'Stream on stg_orders';
-
-
+------------------------------- Stored Procedure ------------------------------
+-- Usage : load dimensions first, then fact_orders
 
 CREATE OR REPLACE PROCEDURE silver_sch.sp_silver_to_star()
     RETURNS STRING
     LANGUAGE SQL
     COMMENT = 'Loads dimensions and fact_orders from stg_orders'
 AS
+$$
 BEGIN
 
     -- Created before the transaction, because DDL commits automatically
@@ -340,21 +341,25 @@ EXCEPTION
     WHEN OTHER THEN
         ROLLBACK;
         RAISE;
-
 END;
+$$;
 
-
+------------------------------------- Task ------------------------------------
+-- Usage : run the procedure every minute, only when the stream has data
 
 CREATE OR REPLACE TASK silver_sch.silver_to_star_task
     WAREHOUSE = flowbridge_pipeline_wh
-    SCHEDULE = '1 minute'
-    WHEN system$stream_has_data('silver_sch.stg_orders_stream')
+    SCHEDULE  = '1 MINUTE'
+    COMMENT   = 'Calls sp_silver_to_star when the stg_orders stream has data'
+    WHEN SYSTEM$STREAM_HAS_DATA('silver_sch.stg_orders_stream')
 AS
     CALL silver_sch.sp_silver_to_star();
 
-
 ALTER TASK silver_sch.silver_to_star_task RESUME;
 
+--------------------------------- Verification --------------------------------
+-- Usage : check the stream and fact table
 
-SELECT system$stream_has_data('silver_sch.stg_orders_stream');
-select * from silver_sch.fact_orders;
+SELECT SYSTEM$STREAM_HAS_DATA('silver_sch.stg_orders_stream');
+
+SELECT * FROM silver_sch.fact_orders LIMIT 100;

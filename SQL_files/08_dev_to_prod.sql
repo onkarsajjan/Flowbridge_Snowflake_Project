@@ -1,113 +1,146 @@
-USE ROLE accountadmin;
+/* ============================================================================
+   FILE  : 08_dev_to_prod.sql
+   USAGE : Promote DEV to PROD (clone, rewire, secure share, reader account).
+   RUN AS: ACCOUNTADMIN / SYSADMIN (the script switches roles)
+   NEEDS : 01 to 07 completed and tested in DEV
+
+   !!!  ONE-TIME SCRIPT. RE-RUNNING IT DELETES ALL PROD DATA.  !!!
+   To restart PROD after a demo, use 09_resume_and_verify.sql instead.
+   ============================================================================ */
+
+USE ROLE ACCOUNTADMIN;
+
+
+-------------------------------- Clone Schemas --------------------------------
+-- Usage : copy every DEV schema into PROD (replaces PROD schemas)
 
 CREATE OR REPLACE SCHEMA flowbridge_prod_db.bronze_sch
-CLONE flowbridge_dev_db.bronze_sch;
+    CLONE flowbridge_dev_db.bronze_sch;
 
 CREATE OR REPLACE SCHEMA flowbridge_prod_db.silver_sch
-CLONE flowbridge_dev_db.silver_sch;
+    CLONE flowbridge_dev_db.silver_sch;
 
 CREATE OR REPLACE SCHEMA flowbridge_prod_db.gold_sch
-CLONE flowbridge_dev_db.gold_sch;
+    CLONE flowbridge_dev_db.gold_sch;
 
 CREATE OR REPLACE SCHEMA flowbridge_prod_db.serving_sch
-CLONE flowbridge_dev_db.serving_sch;
+    CLONE flowbridge_dev_db.serving_sch;
 
-SHOW SCHEMAS;
+SHOW SCHEMAS IN DATABASE flowbridge_prod_db;
 
-GRANT OWNERSHIP ON SCHEMA flowbridge_prod_db.bronze_sch TO ROLE sysadmin COPY CURRENT GRANTS;
-GRANT OWNERSHIP ON SCHEMA flowbridge_prod_db.silver_sch TO ROLE sysadmin COPY CURRENT GRANTS;
-GRANT OWNERSHIP ON SCHEMA flowbridge_prod_db.gold_sch TO ROLE sysadmin COPY CURRENT GRANTS;
-GRANT OWNERSHIP ON SCHEMA flowbridge_prod_db.serving_sch TO ROLE sysadmin COPY CURRENT GRANTS;
+---------------------------------- Ownership ----------------------------------
+-- Usage : give the cloned schemas to SYSADMIN
+
+GRANT OWNERSHIP ON SCHEMA flowbridge_prod_db.bronze_sch TO ROLE SYSADMIN COPY CURRENT GRANTS;
+GRANT OWNERSHIP ON SCHEMA flowbridge_prod_db.silver_sch TO ROLE SYSADMIN COPY CURRENT GRANTS;
+GRANT OWNERSHIP ON SCHEMA flowbridge_prod_db.gold_sch TO ROLE SYSADMIN COPY CURRENT GRANTS;
+GRANT OWNERSHIP ON SCHEMA flowbridge_prod_db.serving_sch TO ROLE SYSADMIN COPY CURRENT GRANTS;
 
 DESCRIBE INTEGRATION flowbridge_adls_integration;
 
-USE ROLE sysadmin;
+---------------------------------- PROD Stage ---------------------------------
+-- Usage : points to the PROD container
+
+USE ROLE SYSADMIN;
 USE DATABASE flowbridge_prod_db;
 USE SCHEMA bronze_sch;
 USE WAREHOUSE flowbridge_pipeline_wh;
 
-create stage if not exists bronze_sch.adls_raw_stage_prod
-url = 'azure://flowbridgeprojectadls2.blob.core.windows.net/supply-chain-raw-prod/'
-storage_integration = flowbridge_adls_integration
-file_format = bronze_sch.json_file_format
-comment = 'External stage - ADLS Gen2 PROD container';
+CREATE STAGE IF NOT EXISTS bronze_sch.adls_raw_stage_prod
+    URL                 = 'azure://flowbridgeprojectadls2.blob.core.windows.net/supply-chain-raw-prod/'
+    STORAGE_INTEGRATION = flowbridge_adls_integration
+    FILE_FORMAT         = bronze_sch.json_file_format
+    COMMENT             = 'External stage - ADLS Gen2 PROD container';
 
-list @bronze_sch.adls_raw_stage_prod;
+LIST @bronze_sch.adls_raw_stage_prod;
 
+------------------------------ Empty PROD Tables ------------------------------
+-- Usage : remove the cloned DEV data
 
-TRUNCATE TABLE FLOWBRIDGE_PROD_DB.BRONZE_SCH.RAW_ORDERS ;
-TRUNCATE TABLE FLOWBRIDGE_PROD_DB.SILVER_SCH.DEAD_LETTER ;
-TRUNCATE TABLE FLOWBRIDGE_PROD_DB.SILVER_SCH.DIM_CUSTOMER ;
-TRUNCATE TABLE FLOWBRIDGE_PROD_DB.SILVER_SCH.DIM_PRODUCT ;
-TRUNCATE TABLE FLOWBRIDGE_PROD_DB.SILVER_SCH.DIM_SHIPMENT ;
-TRUNCATE TABLE FLOWBRIDGE_PROD_DB.SILVER_SCH.DIM_SUPPLIER ;
-TRUNCATE TABLE FLOWBRIDGE_PROD_DB.SILVER_SCH.DIM_WAREHOUSE ;
-TRUNCATE TABLE FLOWBRIDGE_PROD_DB.SILVER_SCH.FACT_ORDERS ;
-TRUNCATE TABLE FLOWBRIDGE_PROD_DB.SILVER_SCH.STG_ORDERS ;
-ALTER DYNAMIC TABLE FLOWBRIDGE_PROD_DB.GOLD_SCH.AGG_BASE REFRESH;
-ALTER DYNAMIC TABLE FLOWBRIDGE_PROD_DB.GOLD_SCH.AGG_INVENTORY_TURNOVER REFRESH;
-ALTER DYNAMIC TABLE FLOWBRIDGE_PROD_DB.GOLD_SCH.AGG_ORDER_FULFILLMENT REFRESH;
-ALTER DYNAMIC TABLE FLOWBRIDGE_PROD_DB.GOLD_SCH.AGG_SHIPMENT_DELAYS REFRESH;
-ALTER DYNAMIC TABLE FLOWBRIDGE_PROD_DB.GOLD_SCH.AGG_SUPPLIER_PERFORMANCE REFRESH;
+TRUNCATE TABLE flowbridge_prod_db.bronze_sch.raw_orders;
+TRUNCATE TABLE flowbridge_prod_db.silver_sch.dead_letter;
+TRUNCATE TABLE flowbridge_prod_db.silver_sch.dim_customer;
+TRUNCATE TABLE flowbridge_prod_db.silver_sch.dim_product;
+TRUNCATE TABLE flowbridge_prod_db.silver_sch.dim_shipment;
+TRUNCATE TABLE flowbridge_prod_db.silver_sch.dim_supplier;
+TRUNCATE TABLE flowbridge_prod_db.silver_sch.dim_warehouse;
+TRUNCATE TABLE flowbridge_prod_db.silver_sch.fact_orders;
+TRUNCATE TABLE flowbridge_prod_db.silver_sch.stg_orders;
 
-SELECT 'AGG_BASE' AS table_name, COUNT(*) AS row_count FROM FLOWBRIDGE_PROD_DB.GOLD_SCH.AGG_BASE
+--------------------------------- Refresh Gold --------------------------------
+-- Usage : recalculate dynamic tables on the empty PROD tables
+
+ALTER DYNAMIC TABLE flowbridge_prod_db.gold_sch.agg_base REFRESH;
+ALTER DYNAMIC TABLE flowbridge_prod_db.gold_sch.agg_inventory_turnover REFRESH;
+ALTER DYNAMIC TABLE flowbridge_prod_db.gold_sch.agg_order_fulfillment REFRESH;
+ALTER DYNAMIC TABLE flowbridge_prod_db.gold_sch.agg_shipment_delays REFRESH;
+ALTER DYNAMIC TABLE flowbridge_prod_db.gold_sch.agg_supplier_performance REFRESH;
+
+SELECT 'AGG_BASE' AS table_name, COUNT(*) AS row_count FROM flowbridge_prod_db.gold_sch.agg_base
 UNION ALL
-SELECT 'AGG_INVENTORY_TURNOVER', COUNT(*) FROM FLOWBRIDGE_PROD_DB.GOLD_SCH.AGG_INVENTORY_TURNOVER
+SELECT 'AGG_INVENTORY_TURNOVER' AS table_name, COUNT(*) AS row_count FROM flowbridge_prod_db.gold_sch.agg_inventory_turnover
 UNION ALL
-SELECT 'AGG_ORDER_FULFILLMENT', COUNT(*) FROM FLOWBRIDGE_PROD_DB.GOLD_SCH.AGG_ORDER_FULFILLMENT
+SELECT 'AGG_ORDER_FULFILLMENT' AS table_name, COUNT(*) AS row_count FROM flowbridge_prod_db.gold_sch.agg_order_fulfillment
 UNION ALL
-SELECT 'AGG_SHIPMENT_DELAYS', COUNT(*) FROM FLOWBRIDGE_PROD_DB.GOLD_SCH.AGG_SHIPMENT_DELAYS
+SELECT 'AGG_SHIPMENT_DELAYS' AS table_name, COUNT(*) AS row_count FROM flowbridge_prod_db.gold_sch.agg_shipment_delays
 UNION ALL
-SELECT 'AGG_SUPPLIER_PERFORMANCE', COUNT(*) FROM FLOWBRIDGE_PROD_DB.GOLD_SCH.AGG_SUPPLIER_PERFORMANCE;
+SELECT 'AGG_SUPPLIER_PERFORMANCE' AS table_name, COUNT(*) AS row_count FROM flowbridge_prod_db.gold_sch.agg_supplier_performance;
 
+-------------------------------- PROD Snowpipe --------------------------------
+-- Usage : auto-load new JSON files from the PROD container
 
-create or replace pipe bronze_sch.supply_chain_pipe_prod
-auto_ingest = true
-integration = flowbridge_azure_notification_int
-comment = 'Snowpipe - auto ingest json files from ADLS Gen2'
-as
-copy into flowbridge_prod_db.bronze_sch.raw_orders(
- raw_data,
- file_name,
- file_row_number
-) from 
-(
-select $1,
-metadata$filename,
-metadata$file_row_number
-from @flowbridge_prod_db.bronze_sch.adls_raw_stage_prod
-) file_format = (format_name = 'bronze_sch.json_file_format');
+CREATE PIPE IF NOT EXISTS flowbridge_prod_db.bronze_sch.supply_chain_pipe_prod
+    AUTO_INGEST = TRUE
+    INTEGRATION = 'FLOWBRIDGE_AZURE_NOTIFICATION_INT'
+    COMMENT     = 'Snowpipe - auto ingest JSON files from ADLS Gen2'
+AS
+COPY INTO flowbridge_prod_db.bronze_sch.raw_orders (raw_data, file_name, file_row_number)
+FROM (
+    SELECT
+        $1,
+        METADATA$FILENAME,
+        METADATA$FILE_ROW_NUMBER
+    FROM @flowbridge_prod_db.bronze_sch.adls_raw_stage_prod
+)
+FILE_FORMAT = (FORMAT_NAME = 'flowbridge_prod_db.bronze_sch.json_file_format');
 
-DROP PIPE FLOWBRIDGE_PROD_DB.BRONZE_SCH.SUPPLY_CHAIN_PIPE;
+-- Remove the cloned DEV pipe
+DROP PIPE IF EXISTS flowbridge_prod_db.bronze_sch.supply_chain_pipe;
 
-SELECT system$pipe_status('bronze_sch.supply_chain_pipe_prod');
-
+--------------------------------- PROD Streams --------------------------------
+-- Usage : track new PROD rows
 
 CREATE OR REPLACE STREAM flowbridge_prod_db.silver_sch.raw_orders_stream
-ON TABLE flowbridge_prod_db.bronze_sch.raw_orders
-APPEND_ONLY = true
-SHOW_INITIAL_ROWS = true
-COMMENT = 'Stream on raw_orders - Captures new data for silver processing.';
+    ON TABLE flowbridge_prod_db.bronze_sch.raw_orders
+    APPEND_ONLY       = TRUE
+    SHOW_INITIAL_ROWS = TRUE
+    COMMENT           = 'Stream on raw_orders - captures new data for silver processing';
 
 CREATE OR REPLACE STREAM flowbridge_prod_db.silver_sch.stg_orders_stream
-ON TABLE flowbridge_prod_db.silver_sch.stg_orders
-show_initial_rows = true
-COMMENT = 'Stream on stg_orders';
+    ON TABLE flowbridge_prod_db.silver_sch.stg_orders
+    SHOW_INITIAL_ROWS = TRUE
+    COMMENT           = 'Stream on stg_orders';
 
 SHOW STREAMS IN DATABASE flowbridge_prod_db;
 
+-- Load PROD files uploaded before the pipe existed (last 7 days)
+ALTER PIPE flowbridge_prod_db.bronze_sch.supply_chain_pipe_prod REFRESH;
 
+SELECT SYSTEM$PIPE_STATUS('flowbridge_prod_db.bronze_sch.supply_chain_pipe_prod');
 
+------------------------------- PROD Procedures -------------------------------
+-- Usage : same logic as DEV, fully qualified with the PROD database
 
 CREATE OR REPLACE PROCEDURE flowbridge_prod_db.silver_sch.sp_bronze_to_silver()
-RETURNS STRING
-LANGUAGE SQL
-COMMENT = 'Routes bad records to dead_letter, merges clean records to stg_orders'
+    RETURNS STRING
+    LANGUAGE SQL
+    COMMENT = 'Routes bad records to dead_letter, merges clean records to stg_orders'
 AS
+$$
 BEGIN
 
     -- Created before the transaction, because DDL commits automatically
-    CREATE OR REPLACE TEMPORARY TABLE flowbridge_prod_db. silver_sch.stream_buffer (
+    CREATE OR REPLACE TEMPORARY TABLE flowbridge_prod_db.silver_sch.stream_buffer (
         raw_data        VARIANT,
         file_name       STRING,
         file_row_number NUMBER,
@@ -172,9 +205,9 @@ BEGIN
 
 
     -- 2. Bad records go to dead_letter
-    INSERT INTO silver_sch.dead_letter (raw_data, error_reason, file_name, file_row_number)
+    INSERT INTO flowbridge_prod_db.silver_sch.dead_letter (raw_data, error_reason, file_name, file_row_number)
     SELECT raw_data, error_reason, file_name, file_row_number
-    FROM silver_sch.stream_buffer
+    FROM flowbridge_prod_db.silver_sch.stream_buffer
     WHERE error_reason IS NOT NULL;
 
 
@@ -230,7 +263,7 @@ BEGIN
             s.file_name,
             s.file_row_number,
             s.ingested_at
-        FROM silver_sch.stream_buffer AS s
+        FROM flowbridge_prod_db.silver_sch.stream_buffer AS s
         WHERE s.error_reason IS NULL
         -- Keep only the latest row per order
         QUALIFY ROW_NUMBER() OVER (
@@ -240,20 +273,37 @@ BEGIN
     ) AS src
     ON tgt.order_id = src.order_id
 
+    -- Latest version of an order replaces every business column
     WHEN MATCHED THEN UPDATE SET
+        tgt.order_date         = src.order_date,
         tgt.order_status       = src.order_status,
+        tgt.customer_id        = src.customer_id,
+        tgt.customer_name      = src.customer_name,
+        tgt.customer_region    = src.customer_region,
+        tgt.customer_segment   = src.customer_segment,
+        tgt.supplier_id        = src.supplier_id,
+        tgt.supplier_name      = src.supplier_name,
+        tgt.supplier_country   = src.supplier_country,
+        tgt.lead_time_days     = src.lead_time_days,
+        tgt.performance_score  = src.performance_score,
+        tgt.shipment_id        = src.shipment_id,
         tgt.carrier            = src.carrier,
         tgt.ship_date          = src.ship_date,
         tgt.estimated_delivery = src.estimated_delivery,
         tgt.delay_days         = src.delay_days,
-        tgt.inventory_level    = src.inventory_level,
+        tgt.product_id         = src.product_id,
+        tgt.product_name       = src.product_name,
+        tgt.category           = src.category,
+        tgt.quantity           = src.quantity,
+        tgt.unit_price         = src.unit_price,
+        tgt.total_amount       = src.total_amount,
         tgt.payment_status     = src.payment_status,
-        tgt.customer_name      = src.customer_name,
-        tgt.customer_region    = src.customer_region,
-        tgt.supplier_name      = src.supplier_name,
-        tgt.performance_score  = src.performance_score,
         tgt.warehouse_id       = src.warehouse_id,
         tgt.warehouse_location = src.warehouse_location,
+        tgt.inventory_level    = src.inventory_level,
+        tgt.file_name          = src.file_name,
+        tgt.file_row_number    = src.file_row_number,
+        tgt.ingested_at        = src.ingested_at,
         tgt.transformed_at     = CURRENT_TIMESTAMP()
 
     WHEN NOT MATCHED THEN INSERT (
@@ -286,20 +336,16 @@ EXCEPTION
     WHEN OTHER THEN
         ROLLBACK;
         RAISE;
-
 END;
+$$;
 
 
-
-
-
-
- 
 CREATE OR REPLACE PROCEDURE flowbridge_prod_db.silver_sch.sp_silver_to_star()
     RETURNS STRING
     LANGUAGE SQL
     COMMENT = 'Loads dimensions and fact_orders from stg_orders'
 AS
+$$
 BEGIN
 
     -- Created before the transaction, because DDL commits automatically
@@ -471,11 +517,11 @@ BEGIN
             s.inventory_level,
             s.ingested_at
         FROM flowbridge_prod_db.silver_sch.tmp_stream_data AS s
-        INNER JOIN silver_sch.dim_customer  AS dc  ON dc.customer_id  = UPPER(s.customer_id)
-        INNER JOIN silver_sch.dim_product   AS dp  ON dp.product_id   = UPPER(s.product_id)
-        INNER JOIN silver_sch.dim_supplier  AS ds  ON ds.supplier_id  = UPPER(s.supplier_id)
-        INNER JOIN silver_sch.dim_warehouse AS dw  ON dw.warehouse_id = UPPER(s.warehouse_id)
-        LEFT JOIN  silver_sch.dim_shipment  AS dsh ON dsh.shipment_id = UPPER(s.shipment_id)
+        INNER JOIN flowbridge_prod_db.silver_sch.dim_customer  AS dc  ON dc.customer_id  = UPPER(s.customer_id)
+        INNER JOIN flowbridge_prod_db.silver_sch.dim_product   AS dp  ON dp.product_id   = UPPER(s.product_id)
+        INNER JOIN flowbridge_prod_db.silver_sch.dim_supplier  AS ds  ON ds.supplier_id  = UPPER(s.supplier_id)
+        INNER JOIN flowbridge_prod_db.silver_sch.dim_warehouse AS dw  ON dw.warehouse_id = UPPER(s.warehouse_id)
+        LEFT JOIN  flowbridge_prod_db.silver_sch.dim_shipment  AS dsh ON dsh.shipment_id = UPPER(s.shipment_id)
         QUALIFY ROW_NUMBER() OVER (PARTITION BY UPPER(s.order_id) ORDER BY s.order_date DESC) = 1
     ) AS src
     ON tgt.order_id = src.order_id
@@ -515,127 +561,131 @@ EXCEPTION
     WHEN OTHER THEN
         ROLLBACK;
         RAISE;
-
 END;
+$$;
 
-
-
+---------------------------------- PROD Tasks ---------------------------------
+-- Usage : run the procedures when streams have data (resumed at the end)
 
 CREATE OR REPLACE TASK flowbridge_prod_db.silver_sch.bronze_to_silver_task
     WAREHOUSE = flowbridge_pipeline_wh
-    SCHEDULE = '1 minute'
-    COMMENT = 'Task which calls sp_bronze_to_silver every minute when raw orders stream has data'
-    WHEN system$stream_has_data('flowbridge_prod_db.silver_sch.raw_orders_stream')
+    SCHEDULE  = '1 MINUTE'
+    COMMENT   = 'Calls sp_bronze_to_silver when the raw orders stream has data'
+    WHEN SYSTEM$STREAM_HAS_DATA('flowbridge_prod_db.silver_sch.raw_orders_stream')
 AS
     CALL flowbridge_prod_db.silver_sch.sp_bronze_to_silver();
 
-
 CREATE OR REPLACE TASK flowbridge_prod_db.silver_sch.silver_to_star_task
     WAREHOUSE = flowbridge_pipeline_wh
-    SCHEDULE = '1 minute'
-    WHEN system$stream_has_data('flowbridge_prod_db.silver_sch.stg_orders_stream')
+    SCHEDULE  = '1 MINUTE'
+    COMMENT   = 'Calls sp_silver_to_star when the stg_orders stream has data'
+    WHEN SYSTEM$STREAM_HAS_DATA('flowbridge_prod_db.silver_sch.stg_orders_stream')
 AS
     CALL flowbridge_prod_db.silver_sch.sp_silver_to_star();
 
-    
-show tasks in database flowbridge_prod_db;
+SHOW TASKS IN DATABASE flowbridge_prod_db;
 
+---------------------------------- PROD Alert ---------------------------------
+-- Usage : email when the PROD pipeline fails
 
-USE ROLE accountadmin;
+USE ROLE ACCOUNTADMIN;
 
 CREATE OR REPLACE ALERT flowbridge_prod_db.bronze_sch.pipeline_health_alert
-WAREHOUSE = flowbridge_pipeline_wh
-SCHEDULE = '5 minute'
-if(exists(
+    WAREHOUSE = flowbridge_pipeline_wh
+    SCHEDULE  = '5 MINUTE'
+    IF (EXISTS (
+        -- Failed file loads
+        SELECT 1
+        FROM TABLE(flowbridge_prod_db.information_schema.copy_history(
+            TABLE_NAME => 'flowbridge_prod_db.bronze_sch.raw_orders',
+            START_TIME => DATEADD(HOUR, -1, CURRENT_TIMESTAMP())
+        ))
+        WHERE status ILIKE 'load failed'
+          AND last_load_time > DATEADD(MINUTE, -5, CURRENT_TIMESTAMP())
 
-select 1 from table(information_schema.copy_history(
- table_name = 'RAW_ORDERS',
- start_time = dateadd(hour,-1,current_timestamp())
-)) where status ilike 'load failed'                                  
-and last_load_time > dateadd(minute,-5,current_timestamp())          
+        UNION ALL
 
-union all
+        -- Failed tasks
+        SELECT 1
+        FROM TABLE(flowbridge_prod_db.information_schema.task_history(
+            SCHEDULED_TIME_RANGE_START => DATEADD(HOUR, -1, CURRENT_TIMESTAMP())
+        ))
+        WHERE state = 'FAILED'
+          AND database_name = 'FLOWBRIDGE_PROD_DB'
+          AND completed_time > DATEADD(MINUTE, -5, CURRENT_TIMESTAMP())
 
-select 1 from table(information_schema.task_history(
-scheduled_time_range_start => dateadd(hour,-1, current_timestamp())
-)) where state = 'FAILED'                                            
-and database_name = 'FLOWBRIDGE_PROD_DB'                              
-and completed_time > dateadd(minute,-5,current_timestamp())          
+        UNION ALL
 
-union all
-
-select 1 from table(information_schema.dynamic_table_refresh_history(
-error_only => true                                                   
-))
-where schema_name = 'GOLD_SCH'
-and database_name = 'FLOWBRIDGE_PROD_DB'                              
-and state = 'FAILED'
-and refresh_end_time > dateadd(minute,-5,current_timestamp())         
-
-))
-then call system$send_email(
-'email_notification_int',
-'osajjanshetty88@gmail.com',
-'Pipeline Alert! - Flowbridge Project!',
-'Something went wrong in the pipeline. Check the Bronze, Silver and Gold layers in Snowsight (Task History, Copy History, Dynamic Tables).'
-);
-
+        -- Failed dynamic table refreshes
+        SELECT 1
+        FROM TABLE(flowbridge_prod_db.information_schema.dynamic_table_refresh_history(
+            ERROR_ONLY => TRUE
+        ))
+        WHERE schema_name = 'GOLD_SCH'
+          AND database_name = 'FLOWBRIDGE_PROD_DB'
+          AND state = 'FAILED'
+          AND refresh_end_time > DATEADD(MINUTE, -5, CURRENT_TIMESTAMP())
+    ))
+    THEN CALL SYSTEM$SEND_EMAIL(
+        'email_notification_int',
+        'osajjanshetty88@gmail.com',
+        'Pipeline Alert! - Flowbridge Project!',
+        'Something went wrong in the pipeline. Check the Bronze, Silver and Gold layers in Snowsight (Task History, Copy History, Dynamic Tables).'
+    );
 
 ALTER ALERT flowbridge_prod_db.bronze_sch.pipeline_health_alert RESUME;
 
+------------------------------ Secure Data Share ------------------------------
+-- Usage : expose only the serving views
 
-CREATE OR REPLACE SHARE flowbridge_prod_share
-COMMENT = 'Flowbridge share for serving views';
+CREATE SHARE IF NOT EXISTS flowbridge_prod_share
+    COMMENT = 'Flowbridge share for serving views';
 
-GRANT USAGE ON DATABASE flowbridge_prod_db
-TO SHARE flowbridge_prod_share;
+GRANT USAGE ON DATABASE flowbridge_prod_db TO SHARE flowbridge_prod_share;
+GRANT USAGE ON SCHEMA flowbridge_prod_db.serving_sch TO SHARE flowbridge_prod_share;
 
-GRANT USAGE ON SCHEMA flowbridge_prod_db.serving_sch
-TO SHARE flowbridge_prod_share;
-
-GRANT SELECT ON VIEW  flowbridge_prod_db.serving_sch.vw_order_fulfillment
-TO SHARE flowbridge_prod_share;
-
-GRANT SELECT ON VIEW  flowbridge_prod_db.serving_sch.vw_inventory_turnover
-TO SHARE flowbridge_prod_share;
-
-GRANT SELECT ON VIEW  flowbridge_prod_db.serving_sch.vw_shipment_delays
-TO SHARE flowbridge_prod_share;
-
-GRANT SELECT ON VIEW  flowbridge_prod_db.serving_sch.vw_supplier_performance
-TO SHARE flowbridge_prod_share;
+GRANT SELECT ON VIEW flowbridge_prod_db.serving_sch.vw_order_fulfillment TO SHARE flowbridge_prod_share;
+GRANT SELECT ON VIEW flowbridge_prod_db.serving_sch.vw_inventory_turnover TO SHARE flowbridge_prod_share;
+GRANT SELECT ON VIEW flowbridge_prod_db.serving_sch.vw_shipment_delays TO SHARE flowbridge_prod_share;
+GRANT SELECT ON VIEW flowbridge_prod_db.serving_sch.vw_supplier_performance TO SHARE flowbridge_prod_share;
 
 DESCRIBE SHARE flowbridge_prod_share;
-SHOW GRANTS ON SHARE flowbridge_prod_share;
+SHOW GRANTS TO SHARE flowbridge_prod_share;
 
+-------------------------------- Reader Account -------------------------------
+-- Usage : read-only access for a partner without Snowflake
 
+-- Replace the password before running. NEVER commit a real password to git.
+SET reader_admin_name     = 'flowbridge_admin';
+SET reader_admin_password = '<CHANGE_ME_STRONG_PASSWORD>';
 
-SET reader_admin_name = 'flowbridge_admin';
-SET reader_admin_password = '';
-
-CREATE MANAGED ACCOUNT IF NOT EXISTS flowbridge_partner_acc 
-admin_name = $reader_admin_name
-admin_password = $reader_admin_password
-type = reader
-comment = "Reader account for Flowbridge Logistics Partner - Access to Prod KPIs only.";
+CREATE MANAGED ACCOUNT IF NOT EXISTS flowbridge_partner_acc
+    admin_name     = $reader_admin_name
+    admin_password = $reader_admin_password
+    type           = reader
+    comment        = 'Reader account for Flowbridge Logistics Partner - access to PROD KPIs only';
 
 SHOW MANAGED ACCOUNTS;
 
-ALTER SHARE flowbridge_prod_share ADD ACCOUNTS = "TH01482";
+-- Use the "locator" value of YOUR reader account from the output above
+ALTER SHARE flowbridge_prod_share ADD ACCOUNTS = TH01482;
 
-GRANT OWNERSHIP ON STREAM FLOWBRIDGE_PROD_DB.SILVER_SCH.RAW_ORDERS_STREAM TO ROLE SYSADMIN COPY CURRENT GRANTS;
+---------------------------------- First Run ----------------------------------
+-- Usage : process existing data, then start PROD automation
+
+GRANT OWNERSHIP ON STREAM flowbridge_prod_db.silver_sch.raw_orders_stream
+    TO ROLE SYSADMIN COPY CURRENT GRANTS;
 
 USE ROLE SYSADMIN;
 
-CALL FLOWBRIDGE_PROD_DB.SILVER_SCH.SP_BRONZE_TO_SILVER();
-CALL FLOWBRIDGE_PROD_DB.SILVER_SCH.SP_SILVER_TO_STAR();
+CALL flowbridge_prod_db.silver_sch.sp_bronze_to_silver();
+CALL flowbridge_prod_db.silver_sch.sp_silver_to_star();
 
-ALTER TASK FLOWBRIDGE_PROD_DB.SILVER_SCH.BRONZE_TO_SILVER_TASK RESUME;
-ALTER TASK FLOWBRIDGE_PROD_DB.SILVER_SCH.SILVER_TO_STAR_TASK RESUME;
+ALTER TASK flowbridge_prod_db.silver_sch.bronze_to_silver_task RESUME;
+ALTER TASK flowbridge_prod_db.silver_sch.silver_to_star_task RESUME;
 
-ALTER DYNAMIC TABLE FLOWBRIDGE_PROD_DB.GOLD_SCH.AGG_BASE RESUME;
-ALTER DYNAMIC TABLE FLOWBRIDGE_PROD_DB.GOLD_SCH.AGG_INVENTORY_TURNOVER RESUME;
-ALTER DYNAMIC TABLE FLOWBRIDGE_PROD_DB.GOLD_SCH.AGG_ORDER_FULFILLMENT RESUME;
-ALTER DYNAMIC TABLE FLOWBRIDGE_PROD_DB.GOLD_SCH.AGG_SHIPMENT_DELAYS RESUME;
-ALTER DYNAMIC TABLE FLOWBRIDGE_PROD_DB.GOLD_SCH.AGG_SUPPLIER_PERFORMANCE RESUME;
-
+ALTER DYNAMIC TABLE flowbridge_prod_db.gold_sch.agg_base RESUME;
+ALTER DYNAMIC TABLE flowbridge_prod_db.gold_sch.agg_inventory_turnover RESUME;
+ALTER DYNAMIC TABLE flowbridge_prod_db.gold_sch.agg_order_fulfillment RESUME;
+ALTER DYNAMIC TABLE flowbridge_prod_db.gold_sch.agg_shipment_delays RESUME;
+ALTER DYNAMIC TABLE flowbridge_prod_db.gold_sch.agg_supplier_performance RESUME;

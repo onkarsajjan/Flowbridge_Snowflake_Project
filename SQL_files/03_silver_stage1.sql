@@ -1,72 +1,103 @@
-use database flowbridge_dev_db;
-use role sysadmin;
-use schema silver_sch;
-use warehouse flowbridge_pipeline_wh;
+/* ============================================================================
+   FILE  : 03_silver_stage1.sql
+   USAGE : Silver stage 1 (DEV) - validate, clean and flatten raw JSON.
+   RUN AS: SYSADMIN
+   NEEDS : 02_bronze.sql
+   FLOW  : raw_orders -> raw_orders_stream -> stg_orders / dead_letter
+   ============================================================================ */
 
-create or replace transient table silver_sch.dead_letter(
-raw_data variant,
-error_reason string,
-file_name string,
-file_row_number number,
-rejected_at TIMESTAMP_NTZ default CURRENT_TIMESTAMP()
-) comment = 'Dead letter table - rejected/bad records from bronze';
-
-create or replace table silver_sch.stg_orders(
-    ORDER_ID STRING COMMENT 'Unique order identifier',
-    ORDER_DATE TIMESTAMP_NTZ COMMENT 'Order timestamp',
-    ORDER_STATUS STRING COMMENT 'Current order status',
-    
-    CUSTOMER_ID STRING COMMENT 'Customer identifer',
-    CUSTOMER_NAME STRING COMMENT 'Customer name',
-    CUSTOMER_REGION STRING COMMENT 'Customer region',
-    CUSTOMER_SEGMENT STRING COMMENT 'Customer segment',
-    
-    SUPPLIER_ID STRING COMMENT 'Supplier identifer',
-    SUPPLIER_NAME STRING COMMENT 'Customer name',
-    SUPPLIER_COUNTRY STRING COMMENT 'Supplier country',
-    LEAD_TIME_DAYS NUMBER COMMENT 'Supplier lead time in days',
-    PERFORMANCE_SCORE FLOAT COMMENT 'Supplier performance score',
-    
-    SHIPMENT_ID STRING COMMENT 'Shipment identifier',
-    CARRIER STRING COMMENT 'Shipping carrier',
-    SHIP_DATE TIMESTAMP_NTZ COMMENT 'Shipment date',
-    ESTIMATED_DELIVERY DATE COMMENT 'Estimated delivery date',
-    DELAY_DAYS NUMBER COMMENT 'Number of delay days',
-    
-    PRODUCT_ID STRING COMMENT 'Product identifier',
-    PRODUCT_NAME STRING COMMENT 'Product name',
-    CATEGORY STRING COMMENT 'Product category',
-    QUANTITY NUMBER COMMENT 'Order quantity',
-    UNIT_PRICE FLOAT COMMENT 'Unit price',
-    
-    TOTAL_AMOUNT FLOAT COMMENT 'Total order amout',
-    PAYMENT_STATUS STRING COMMENT 'Payment status',
-    
-    WAREHOUSE_ID STRING COMMENT 'Wareouse identifier',
-    WAREHOUSE_LOCATION STRING COMMENT 'Warehouse location',
-    INVENTORY_LEVEL NUMBER COMMENT 'Current Inventory level',
-    
-    FILE_NAME STRING COMMENT 'Source file name',
-    FILE_ROW_NUMBER NUMBER COMMENT 'Row number in source file',
-    INGESTED_AT TIMESTAMP_NTZ COMMENT 'When record was ingested',
-    TRANSFORMED_AT TIMESTAMP_NTZ DEFAULT CURRENT_TIMESTAMP() COMMENT 'When record was transformed'
-
-) COMMENT = 'Silver stage 1 - flattened and cleaned supply chain orders'; 
+USE ROLE SYSADMIN;
+USE DATABASE flowbridge_dev_db;
+USE SCHEMA silver_sch;
+USE WAREHOUSE flowbridge_pipeline_wh;
 
 
-CREATE OR REPLACE STREAM silver_sch.raw_orders_stream
-ON TABLE flowbridge_dev_db.bronze_sch.raw_orders
-append_only=true
-show_initial_rows = true
-comment = 'Stream on raw_orders - captures new data for silver processing';
+------------------------------- Dead Letter Table -----------------------------
+-- Usage : keeps rejected records with the reason
+
+CREATE TRANSIENT TABLE IF NOT EXISTS silver_sch.dead_letter (
+    raw_data        VARIANT,
+    error_reason    STRING,
+    file_name       STRING,
+    file_row_number NUMBER,
+    rejected_at     TIMESTAMP_NTZ DEFAULT CURRENT_TIMESTAMP()
+)
+COMMENT = 'Dead letter table - rejected/bad records from bronze';
 
 
+-------------------------------- Staging Table --------------------------------
+-- Usage : one clean, flat row per order
+
+CREATE TABLE IF NOT EXISTS silver_sch.stg_orders (
+    -- Order
+    order_id            STRING        COMMENT 'Unique order identifier',
+    order_date          TIMESTAMP_NTZ COMMENT 'Order timestamp',
+    order_status        STRING        COMMENT 'Current order status',
+
+    -- Customer
+    customer_id         STRING        COMMENT 'Customer identifier',
+    customer_name       STRING        COMMENT 'Customer name',
+    customer_region     STRING        COMMENT 'Customer region',
+    customer_segment    STRING        COMMENT 'Customer segment',
+
+    -- Supplier
+    supplier_id         STRING        COMMENT 'Supplier identifier',
+    supplier_name       STRING        COMMENT 'Supplier name',
+    supplier_country    STRING        COMMENT 'Supplier country',
+    lead_time_days      NUMBER        COMMENT 'Supplier lead time in days',
+    performance_score   FLOAT         COMMENT 'Supplier performance score',
+
+    -- Shipment
+    shipment_id         STRING        COMMENT 'Shipment identifier',
+    carrier             STRING        COMMENT 'Shipping carrier',
+    ship_date           TIMESTAMP_NTZ COMMENT 'Shipment date',
+    estimated_delivery  DATE          COMMENT 'Estimated delivery date',
+    delay_days          NUMBER        COMMENT 'Number of delay days',
+
+    -- Product
+    product_id          STRING        COMMENT 'Product identifier',
+    product_name        STRING        COMMENT 'Product name',
+    category            STRING        COMMENT 'Product category',
+    quantity            NUMBER        COMMENT 'Order quantity',
+    unit_price          FLOAT         COMMENT 'Unit price',
+
+    -- Financials
+    total_amount        FLOAT         COMMENT 'Total order amount',
+    payment_status      STRING        COMMENT 'Payment status',
+
+    -- Warehouse
+    warehouse_id        STRING        COMMENT 'Warehouse identifier',
+    warehouse_location  STRING        COMMENT 'Warehouse location',
+    inventory_level     NUMBER        COMMENT 'Current inventory level',
+
+    -- Metadata
+    file_name           STRING        COMMENT 'Source file name',
+    file_row_number     NUMBER        COMMENT 'Row number in source file',
+    ingested_at         TIMESTAMP_NTZ COMMENT 'When record was ingested',
+    transformed_at      TIMESTAMP_NTZ DEFAULT CURRENT_TIMESTAMP() COMMENT 'When record was transformed'
+)
+COMMENT = 'Silver stage 1 - flattened and cleaned supply chain orders';
+
+
+------------------------------------ Stream -----------------------------------
+-- Usage : tracks new bronze rows that are not processed yet
+
+CREATE STREAM IF NOT EXISTS silver_sch.raw_orders_stream
+    ON TABLE flowbridge_dev_db.bronze_sch.raw_orders
+    APPEND_ONLY       = TRUE
+    SHOW_INITIAL_ROWS = TRUE
+    COMMENT           = 'Stream on raw_orders - captures new data for silver processing';
+
+
+------------------------------- Stored Procedure ------------------------------
+-- Usage : bad rows -> dead_letter, clean rows -> MERGE into stg_orders
 
 CREATE OR REPLACE PROCEDURE silver_sch.sp_bronze_to_silver()
-RETURNS STRING
-LANGUAGE SQL
-COMMENT = 'Routes bad records to dead_letter, merges clean records to stg_orders'
+    RETURNS STRING
+    LANGUAGE SQL
+    COMMENT = 'Routes bad records to dead_letter, merges clean records to stg_orders'
 AS
+$$
 BEGIN
 
     -- Created before the transaction, because DDL commits automatically
@@ -203,20 +234,37 @@ BEGIN
     ) AS src
     ON tgt.order_id = src.order_id
 
+    -- Latest version of an order replaces every business column
     WHEN MATCHED THEN UPDATE SET
+        tgt.order_date         = src.order_date,
         tgt.order_status       = src.order_status,
+        tgt.customer_id        = src.customer_id,
+        tgt.customer_name      = src.customer_name,
+        tgt.customer_region    = src.customer_region,
+        tgt.customer_segment   = src.customer_segment,
+        tgt.supplier_id        = src.supplier_id,
+        tgt.supplier_name      = src.supplier_name,
+        tgt.supplier_country   = src.supplier_country,
+        tgt.lead_time_days     = src.lead_time_days,
+        tgt.performance_score  = src.performance_score,
+        tgt.shipment_id        = src.shipment_id,
         tgt.carrier            = src.carrier,
         tgt.ship_date          = src.ship_date,
         tgt.estimated_delivery = src.estimated_delivery,
         tgt.delay_days         = src.delay_days,
-        tgt.inventory_level    = src.inventory_level,
+        tgt.product_id         = src.product_id,
+        tgt.product_name       = src.product_name,
+        tgt.category           = src.category,
+        tgt.quantity           = src.quantity,
+        tgt.unit_price         = src.unit_price,
+        tgt.total_amount       = src.total_amount,
         tgt.payment_status     = src.payment_status,
-        tgt.customer_name      = src.customer_name,
-        tgt.customer_region    = src.customer_region,
-        tgt.supplier_name      = src.supplier_name,
-        tgt.performance_score  = src.performance_score,
         tgt.warehouse_id       = src.warehouse_id,
         tgt.warehouse_location = src.warehouse_location,
+        tgt.inventory_level    = src.inventory_level,
+        tgt.file_name          = src.file_name,
+        tgt.file_row_number    = src.file_row_number,
+        tgt.ingested_at        = src.ingested_at,
         tgt.transformed_at     = CURRENT_TIMESTAMP()
 
     WHEN NOT MATCHED THEN INSERT (
@@ -249,23 +297,27 @@ EXCEPTION
     WHEN OTHER THEN
         ROLLBACK;
         RAISE;
-
 END;
+$$;
 
+
+------------------------------------- Task ------------------------------------
+-- Usage : run the procedure every minute, only when the stream has data
 
 CREATE OR REPLACE TASK silver_sch.bronze_to_silver_task
     WAREHOUSE = flowbridge_pipeline_wh
-    SCHEDULE = '1 minute'
-    COMMENT = 'Task which calls sp_bronze_to_silver every minute when raw orders stream has data'
-    WHEN system$stream_has_data('silver_sch.raw_orders_stream')
+    SCHEDULE  = '1 MINUTE'
+    COMMENT   = 'Calls sp_bronze_to_silver when the raw orders stream has data'
+    WHEN SYSTEM$STREAM_HAS_DATA('silver_sch.raw_orders_stream')
 AS
     CALL silver_sch.sp_bronze_to_silver();
-
 
 ALTER TASK silver_sch.bronze_to_silver_task RESUME;
 
 
-show tables;
+-------------------------------- Verification ---------------------------------
+-- Usage : check objects and rejected rows
 
-select * from silver_sch.dead_letter;
+SHOW TABLES IN SCHEMA silver_sch;
 
+SELECT * FROM silver_sch.dead_letter LIMIT 100;
